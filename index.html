@@ -804,12 +804,76 @@ function generate(mode, names, mood) {
     a.minutes - b.minutes);
 }
 
+const KONDATE_WORKER_URL = "https://kondate-api.kaneda-kurazou.workers.dev/";
+
 function showScreen(name, focusId) {
   for (const id of ["input", "swipe", "cook"]) $(`${id}-screen`).hidden = id !== name;
   if (focusId) $(focusId).focus({ preventScroll: true });
 }
 
-function start(mode) {
+async function fetchRecipesFromWorker(mode, selection, mood) {
+  const modeText = MODE_LABELS[mode] || mode;
+  const foodText = selection.length ? selection.join("、") : "指定なし";
+
+  const prompt = [
+    "あなたは家庭料理の献立アドバイザーです。",
+    "条件に合う献立を3〜5件提案し、必ずJSON配列のみを返してください。Markdownの```jsonなどの囲みは不要です。",
+    `モード: ${modeText}`,
+    `選択食材: ${foodText}`,
+    `気分・こだわり: ${mood}`,
+    "各要素は次のキーを持つオブジェクトにしてください:",
+    '{"id":"一意の文字列","title":"料理名","style":"和食/洋食/中華など","vessel":"フライパン/レンジ/鍋など","primary":["メイン食材"],"extras":["ちょい足し食材(なければ[])"],"minutes":15,"taste":"さっぱり/ガッツリなど","appearance":"見た目の短い説明","point":"作るときのポイント","ingredients":[{"name":"材料名","amount":"分量"}],"steps":[{"text":"手順の説明","uses":["使う材料名"]}]}'
+  ].join("\n");
+
+  const res = await fetch(KONDATE_WORKER_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: "gemini-2.5-flash",
+      payload: {
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: { responseMimeType: "application/json" }
+      }
+    })
+  });
+
+  if (!res.ok) {
+    throw new Error(`通信エラー (${res.status})`);
+  }
+
+  const data = await res.json();
+  const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || "[]";
+  const cleaned = rawText.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
+  const parsed = JSON.parse(cleaned);
+  const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed.recipes) ? parsed.recipes : []);
+
+  return list.map((item, idx) => ({
+    id: String(item.id || `${Date.now()}-${idx}`),
+    title: String(item.title || "おすすめ献立"),
+    style: String(item.style || "家庭料理"),
+    vessel: String(item.vessel || "フライパン"),
+    primary: Array.isArray(item.primary) ? item.primary.map(String) : [...selection],
+    extras: Array.isArray(item.extras) ? item.extras.map(String) : [],
+    minutes: Number(item.minutes) || 15,
+    taste: String(item.taste || mood || "バランス"),
+    appearance: String(item.appearance || "彩りよく盛り付けた一皿"),
+    point: String(item.point || "火加減に注意して仕上げます。"),
+    ingredients: Array.isArray(item.ingredients)
+      ? item.ingredients.map(ing => ({
+          name: String(ing?.name || ""),
+          amount: String(ing?.amount || "適量")
+        }))
+      : [],
+    steps: Array.isArray(item.steps)
+      ? item.steps.map(st => ({
+          text: String(st?.text || ""),
+          uses: Array.isArray(st?.uses) ? st.uses.map(String) : []
+        }))
+      : []
+  }));
+}
+
+async function start(mode) {
   if (mode !== "recommend" && !state.selected.length) {
     notice("食材を1つ以上追加してください。「全部使わなくてもOKおすすめ」は食材の指定なしでも使えます。");
     $("ingredient").focus();
@@ -817,11 +881,22 @@ function start(mode) {
   }
   state.selection = [...state.selected];
   state.mode = mode;
-  state.queue = generate(mode, state.selection, state.mood);
   state.index = 0;
-  showScreen("swipe");
-  renderCard();
-  $("recipe-name").focus({ preventScroll: true });
+
+  try {
+    notice("AIが献立を考えています...");
+    const recipes = await fetchRecipesFromWorker(mode, state.selection, state.mood);
+    if (!recipes.length) {
+      notice("献立を作れませんでした。食材や条件を変えてもう一度お試しください。");
+      return;
+    }
+    state.queue = recipes;
+    showScreen("swipe");
+    renderCard();
+    $("recipe-name").focus({ preventScroll: true });
+  } catch (err) {
+    notice(`献立の取得に失敗しました: ${err.message}`);
+  }
 }
 
 function currentRecipe() {
@@ -860,9 +935,9 @@ function renderCard() {
     ? `選択食材 ${used.length}/${state.selection.length}品 ${unused.length ? "使用" : "100%使用"}`
     : "食材の指定なし";
   $("additions").hidden = extras.size === 0;
-  $("additions").textContent = extras.size ? `ちょい足し（${extras.size}品）　${recipe.extras.join("・")}` : "";
+  $("additions").textContent = extras.size ? `ちょい足し（${extras.size}品） ${recipe.extras.join("・")}` : "";
   $("unused").hidden = unused.length === 0;
-  $("unused").textContent = unused.length ? `今回は使わない食材　${unused.join("・")}` : "";
+  $("unused").textContent = unused.length ? `今回は使わない食材 ${unused.join("・")}` : "";
   $("point").textContent = recipe.point;
 
   const condition = state.mood === "すべて" ? "" :
