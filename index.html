@@ -811,6 +811,28 @@ function showScreen(name, focusId) {
   if (focusId) $(focusId).focus({ preventScroll: true });
 }
 
+function startLoadingProgress() {
+  const startTime = Date.now();
+
+  const update = () => {
+    const sec = Math.floor((Date.now() - startTime) / 1000);
+    let stageMessage = "AIが献立を考えています...";
+
+    if (sec >= 12) {
+      stageMessage = "手順や分量を整えています...";
+    } else if (sec >= 5) {
+      stageMessage = "和洋中・調理法をバランスよく選定中...";
+    }
+
+    notice(`${stageMessage}（${sec}秒）`);
+  };
+
+  update();
+  const timerId = setInterval(update, 1000);
+
+  return () => clearInterval(timerId);
+}
+
 async function fetchRecipesFromWorker(mode, selection, mood) {
   const apiMode = mode === "all" ? "all" : mode === "add" ? "addon" : "any";
 
@@ -876,8 +898,8 @@ async function start(mode) {
   state.mode = mode;
   state.index = 0;
 
+  const stopLoading = startLoadingProgress();
   try {
-    notice("AIが献立を考えています...");
     const recipes = await fetchRecipesFromWorker(mode, state.selection, state.mood);
     if (!recipes.length) {
       notice("献立を作れませんでした。食材や条件を変えてもう一度お試しください。");
@@ -889,6 +911,8 @@ async function start(mode) {
     $("recipe-name").focus({ preventScroll: true });
   } catch (err) {
     notice(`献立の取得に失敗しました: ${err.message}`);
+  } finally {
+    stopLoading();
   }
 }
 
