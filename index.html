@@ -804,7 +804,7 @@ function generate(mode, names, mood) {
     a.minutes - b.minutes);
 }
 
-const KONDATE_WORKER_URL = "https://kondate-api.kaneda-kurazou.workers.dev/";
+const KONDATE_WORKER_URL = "https://kondate-api-v2.kaneda-kurazou.workers.dev/";
 
 function showScreen(name, focusId) {
   for (const id of ["input", "swipe", "cook"]) $(`${id}-screen`).hidden = id !== name;
